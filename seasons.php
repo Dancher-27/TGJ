@@ -1,6 +1,9 @@
 <?php require_once 'includes/connection.php'; ?>
 <?php
-$seasons      = $conn->query("SELECT * FROM seasons ORDER BY sort_order ASC, number ASC")->fetch_all(MYSQLI_ASSOC);
+require_once 'includes/helpers.php';
+autoReleaseEpisodes($conn); // geplande afleveringen waarvan de tijd verstreken is → gepubliceerd
+
+$seasons      =$conn->query("SELECT * FROM seasons ORDER BY sort_order ASC, number ASC")->fetch_all(MYSQLI_ASSOC);
 $statusLabels = ['released'=>'Uitgebracht','ongoing'=>'Bezig','upcoming'=>'Binnenkort'];
 $catLabels    = ['battle'=>'Battle','discovery'=>'Ontdekking','death'=>'Dood','birth'=>'Geboorte',
                  'political'=>'Politiek','romance'=>'Romance','mystery'=>'Mysterie',
@@ -49,7 +52,7 @@ foreach ($seasons as $s) {
     // Episodes for this season — only published/upcoming
     $episodes = [];
     $epResult = $conn->query("
-        SELECT id, number, title, description, release_date, reading_time, status
+        SELECT id, number, title, description, release_date, release_time, reading_time, status
         FROM episodes WHERE season_id = $sid AND status != 'draft'
         ORDER BY sort_order ASC, number ASC
     ");
@@ -88,6 +91,18 @@ function epScoreColor(float $v): string {
 $upcoming = null;
 foreach ($seasons as $s) {
     if ($s['status'] === 'upcoming' && !empty($s['release_date'])) { $upcoming = $s; break; }
+}
+
+// Eerstvolgende geplande aflevering (status 'upcoming' met datum in de toekomst) voor de hype-countdown
+$nextEp = null; $nextEpTs = null; $nextEpSeason = null;
+foreach ($seasons as $s) {
+    foreach ($seasonData[(int)$s['id']]['episodes'] as $ep) {
+        if (($ep['status'] ?? '') !== 'upcoming') continue;
+        $ts = episodeReleaseTs($ep);
+        if ($ts !== null && $ts > time() && ($nextEpTs === null || $ts < $nextEpTs)) {
+            $nextEp = $ep; $nextEpTs = $ts; $nextEpSeason = $s;
+        }
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -289,6 +304,15 @@ foreach ($seasons as $s) {
         border: 1px solid var(--border); border-radius: 100px; white-space: nowrap;
     }
     .ep-card-locked { opacity: .6; cursor: default; pointer-events: none; }
+    /* Upcoming mét releasemoment: klikbaar naar de teaser, met live countdown */
+    .ep-card-teaser { opacity: 1; cursor: pointer; pointer-events: auto; border-style: dashed; }
+    .ep-card-teaser .ep-countdown {
+        background: rgba(124,58,237,.12); color: var(--primary);
+        border-color: rgba(124,58,237,.35); font-variant-numeric: tabular-nums;
+    }
+    .countdown-strip-ep { text-decoration: none; color: inherit; border-color: rgba(124,58,237,.45); transition: transform .15s, box-shadow .15s; }
+    .countdown-strip-ep:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(124,58,237,.18); }
+    .cd-when { font-size: .75rem; color: var(--muted); margin-top: 4px; font-weight: 600; }
     .ep-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
     .ep-time-badge {
         font-size: .63rem; font-weight: 700; padding: 2px 8px;
@@ -498,18 +522,35 @@ foreach ($seasons as $s) {
         <p class="section-sub">Verhaallijnen, events en characters per seizoen</p>
     </div>
 
-    <!-- Countdown -->
-    <?php if ($upcoming): ?>
+    <!-- Countdown: volgende aflevering -->
+    <?php if ($nextEp): ?>
+    <a href="episode.php?id=<?= (int)$nextEp['id'] ?>" class="countdown-strip countdown-strip-ep" style="margin-bottom:20px;">
+        <div>
+            <div class="cd-label">🔥 Volgende aflevering</div>
+            <div class="cd-title">S<?= $nextEpSeason['number'] ?> · Afl. <?= $nextEp['number'] ?> — <?= htmlspecialchars($nextEp['title']) ?></div>
+            <div class="cd-when"><?= date('d M Y · H:i', $nextEpTs) ?></div>
+        </div>
+        <div class="cd-boxes" data-ts="<?= $nextEpTs * 1000 ?>">
+            <div class="cd-box"><span class="cd-val" data-u="d">--</span><span class="cd-unit">dagen</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="h">--</span><span class="cd-unit">uren</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="m">--</span><span class="cd-unit">min</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="s">--</span><span class="cd-unit">sec</span></div>
+        </div>
+    </a>
+    <?php endif; ?>
+
+    <!-- Countdown: volgend seizoen -->
+    <?php if ($upcoming && ($upTs = strtotime($upcoming['release_date'])) > time()): ?>
     <div class="countdown-strip" style="margin-bottom:32px;">
         <div>
             <div class="cd-label">Volgende release</div>
             <div class="cd-title">Seizoen <?= $upcoming['number'] ?> — <?= htmlspecialchars($upcoming['title']) ?></div>
         </div>
-        <div class="cd-boxes" id="countdown" data-date="<?= htmlspecialchars($upcoming['release_date']) ?>">
-            <div class="cd-box"><span class="cd-val" id="cd-d">--</span><span class="cd-unit">dagen</span></div>
-            <div class="cd-box"><span class="cd-val" id="cd-h">--</span><span class="cd-unit">uren</span></div>
-            <div class="cd-box"><span class="cd-val" id="cd-m">--</span><span class="cd-unit">min</span></div>
-            <div class="cd-box"><span class="cd-val" id="cd-s">--</span><span class="cd-unit">sec</span></div>
+        <div class="cd-boxes" data-ts="<?= $upTs * 1000 ?>">
+            <div class="cd-box"><span class="cd-val" data-u="d">--</span><span class="cd-unit">dagen</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="h">--</span><span class="cd-unit">uren</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="m">--</span><span class="cd-unit">min</span></div>
+            <div class="cd-box"><span class="cd-val" data-u="s">--</span><span class="cd-unit">sec</span></div>
         </div>
     </div>
     <?php endif; ?>
@@ -640,10 +681,15 @@ foreach ($seasons as $s) {
                     $epStatus  = $ep['status'] ?? 'published';
                     $isLocked  = $epStatus === 'upcoming';
                     $isReadable = $epStatus === 'published';
-                    $relDate   = $ep['release_date'] ? date('d M Y', strtotime($ep['release_date'])) : null;
+                    $relTs     = episodeReleaseTs($ep);
+                    $relDate   = $relTs ? date('d M Y', $relTs) . (!empty($ep['release_time']) ? ' · ' . date('H:i', $relTs) : '') : null;
+                    $hasCountdown = $isLocked && $relTs && $relTs > time();
+                    $isLink    = $isReadable || $hasCountdown; // teaser-pagina met countdown is ook klikbaar
                 ?>
                 <?php if ($isReadable): ?>
                 <a href="episode.php?id=<?= $ep['id'] ?>" class="ep-card" data-ep-id="<?= $ep['id'] ?>">
+                <?php elseif ($hasCountdown): ?>
+                <a href="episode.php?id=<?= $ep['id'] ?>" class="ep-card ep-card-locked ep-card-teaser" data-ep-id="<?= $ep['id'] ?>">
                 <?php else: ?>
                 <div class="ep-card ep-card-locked" data-ep-id="<?= $ep['id'] ?>">
                 <?php endif; ?>
@@ -701,6 +747,8 @@ foreach ($seasons as $s) {
                         <?php endif; ?>
                         <?php if ($isReadable): ?>
                         <span class="ep-read-btn">Lezen →</span>
+                        <?php elseif ($hasCountdown): ?>
+                        <span class="ep-locked ep-countdown" data-ts="<?= $relTs * 1000 ?>">⏳ …</span>
                         <?php else: ?>
                         <span class="ep-locked">🔒 Binnenkort</span>
                         <?php endif; ?>
@@ -711,7 +759,7 @@ foreach ($seasons as $s) {
                                 title="Toevoegen aan favorieten">🤍</button>
                         <?php endif; ?>
                     </div>
-                <?php if ($isReadable): ?>
+                <?php if ($isLink): ?>
                 </a>
                 <?php else: ?>
                 </div>
@@ -1100,20 +1148,52 @@ function epcUpdateBadge(epId, avg, cnt, myVote) {
     });
 })();
 
-// Countdown
-const cdEl = document.getElementById('countdown');
-if (cdEl) {
-    const target = new Date(cdEl.dataset.date + 'T00:00:00').getTime();
+// Countdowns: grote strips (.cd-boxes[data-ts]) en mini-countdowns op afleveringskaarten (.ep-countdown[data-ts]).
+// data-ts = releasemoment in ms (door PHP berekend, dus geen tijdzone-gedoe in de browser).
+(function() {
+    const pad = n => String(n).padStart(2, '0');
+    const split = diff => ({
+        d: Math.floor(diff / 86400000),
+        h: Math.floor(diff % 86400000 / 3600000),
+        m: Math.floor(diff % 3600000 / 60000),
+        s: Math.floor(diff % 60000 / 1000),
+    });
+    const boxes = [...document.querySelectorAll('.cd-boxes[data-ts]')];
+    const minis = [...document.querySelectorAll('.ep-countdown[data-ts]')];
+    if (!boxes.length && !minis.length) return;
+    let reloadScheduled = false;
+
     function tick() {
-        const diff = target - Date.now();
-        if (diff <= 0) { cdEl.innerHTML = '<span style="color:var(--gold);font-weight:700;">🎉 Nu beschikbaar!</span>'; return; }
-        document.getElementById('cd-d').textContent = String(Math.floor(diff/86400000)).padStart(2,'0');
-        document.getElementById('cd-h').textContent = String(Math.floor((diff%86400000)/3600000)).padStart(2,'0');
-        document.getElementById('cd-m').textContent = String(Math.floor((diff%3600000)/60000)).padStart(2,'0');
-        document.getElementById('cd-s').textContent = String(Math.floor((diff%60000)/1000)).padStart(2,'0');
+        const now = Date.now();
+        let released = false;
+        boxes.forEach(el => {
+            const diff = +el.dataset.ts - now;
+            if (diff <= 0) {
+                el.innerHTML = '<span style="color:var(--gold);font-weight:700;">🎉 Nu beschikbaar!</span>';
+                released = true; return;
+            }
+            const t = split(diff);
+            el.querySelectorAll('.cd-val[data-u]').forEach(v => { v.textContent = pad(t[v.dataset.u]); });
+        });
+        minis.forEach(el => {
+            const diff = +el.dataset.ts - now;
+            if (diff <= 0) { el.textContent = '🎉 Nu uit!'; released = true; return; }
+            const t = split(diff);
+            el.textContent = '⏳ ' + (t.d > 0 ? `${t.d}d ` : '') + `${pad(t.h)}:${pad(t.m)}:${pad(t.s)}`;
+        });
+        // Zodra iets uitkomt: pagina verversen, dan publiceert de server de aflevering en wordt hij leesbaar
+        // (max. 1x per minuut, voor het geval de klok van de bezoeker vóórloopt op de server)
+        if (released && !reloadScheduled) {
+            reloadScheduled = true;
+            const last = +sessionStorage.getItem('tgj_cd_reload') || 0;
+            if (now - last > 60000) {
+                sessionStorage.setItem('tgj_cd_reload', now);
+                setTimeout(() => location.reload(), 2500);
+            }
+        }
     }
     tick(); setInterval(tick, 1000);
-}
+})();
 </script>
 </body>
 </html>

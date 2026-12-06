@@ -1,4 +1,28 @@
 <?php
+// ── Episode release / countdown helpers ──────────────────────────────────────
+
+// Unix timestamp waarop een aflevering uitkomt (release_date + release_time), of null als er geen datum is.
+function episodeReleaseTs(array $ep): ?int {
+    if (empty($ep['release_date'])) return null;
+    $time = !empty($ep['release_time']) ? $ep['release_time'] : '00:00:00';
+    $ts = strtotime($ep['release_date'] . ' ' . $time);
+    return $ts === false ? null : $ts;
+}
+
+// Zet 'upcoming' afleveringen waarvan de releasemoment verstreken is automatisch op 'published'.
+// Berekend in PHP (niet met MySQL NOW()) zodat het dezelfde tijdzone gebruikt als de countdown.
+function autoReleaseEpisodes(mysqli $conn): void {
+    $res = $conn->query("SELECT * FROM episodes WHERE status = 'upcoming' AND release_date IS NOT NULL");
+    if (!$res) return;
+    $now = time();
+    foreach ($res->fetch_all(MYSQLI_ASSOC) as $ep) {
+        $ts = episodeReleaseTs($ep);
+        if ($ts !== null && $ts <= $now) {
+            $conn->query("UPDATE episodes SET status = 'published' WHERE id = " . (int)$ep['id']);
+        }
+    }
+}
+
 // ── Smart databook description parser ────────────────────────────────────────
 // Handles: "Key: Value" (same line), "Key:\nValue" (next line),
 //          "• Stat: 85\nDescription", section headers, bullet lists.

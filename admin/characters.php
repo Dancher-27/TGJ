@@ -16,6 +16,8 @@ $conn->query("CREATE TABLE IF NOT EXISTS character_images (
     sort_order INT DEFAULT 0,
     FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
 )");
+// Auto-migration: cinematic databook poster
+$conn->query("ALTER TABLE characters ADD COLUMN IF NOT EXISTS databook_image VARCHAR(255) DEFAULT NULL AFTER image");
 
 // ── DELETE extra image ──
 if (isset($_GET['del_img'])) {
@@ -62,8 +64,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_img'])) {
 // DELETE
 if (isset($_GET['delete'])) {
     $did = (int)$_GET['delete'];
-    $row = $conn->query("SELECT image FROM characters WHERE id=$did")->fetch_assoc();
+    $row = $conn->query("SELECT image, databook_image FROM characters WHERE id=$did")->fetch_assoc();
     if ($row && $row['image']) @unlink(__DIR__ . '/../uploads/characters/' . $row['image']);
+    if ($row && $row['databook_image']) @unlink(__DIR__ . '/../uploads/characters/' . $row['databook_image']);
     $conn->query("DELETE FROM characters WHERE id=$did");
     $msg = 'ok:Character verwijderd.';
 }
@@ -111,6 +114,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_char'])) {
         $stmt->execute();
         $charId = $conn->insert_id;
         $msg = 'ok:Character toegevoegd.';
+    }
+
+    // Cinematic databook poster (upload / verwijderen)
+    if ($charId) {
+        $oldDb = $conn->query("SELECT databook_image FROM characters WHERE id=$charId")->fetch_assoc()['databook_image'] ?? '';
+        $newDb = null; // null = ongewijzigd
+        if (!empty($_FILES['databook_image']['name'])) {
+            $ext = strtolower(pathinfo($_FILES['databook_image']['name'], PATHINFO_EXTENSION));
+            if (in_array($ext, ['jpg','jpeg','png','gif','webp'])) {
+                $fname = uniqid('databook_') . '.' . $ext;
+                if (move_uploaded_file($_FILES['databook_image']['tmp_name'], __DIR__ . '/../uploads/characters/' . $fname)) {
+                    $newDb = $fname;
+                }
+            }
+        } elseif (isset($_POST['remove_databook'])) {
+            $newDb = '';
+        }
+        if ($newDb !== null) {
+            if ($oldDb) @unlink(__DIR__ . '/../uploads/characters/' . $oldDb);
+            $dbVal = $newDb === '' ? null : $newDb;
+            $stmt = $conn->prepare("UPDATE characters SET databook_image=? WHERE id=?");
+            $stmt->bind_param("si", $dbVal, $charId);
+            $stmt->execute();
+        }
     }
 
     // Save nexus types
@@ -226,6 +253,21 @@ $roleLabels = ['protagonist'=>'Protagonist','antagonist'=>'Antagonist','supporti
                     <?php if (!empty($edit['image'])): ?>
                     <img src="../uploads/characters/<?= htmlspecialchars($edit['image']) ?>" style="height:60px;margin-top:8px;border-radius:6px;">
                     <?php endif; ?>
+                </div>
+                <div class="form-group">
+                    <label>🎬 Cinematic databook <span style="color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0;">(poster, optioneel)</span></label>
+                    <input type="file" name="databook_image" class="form-control" accept="image/*">
+                    <?php if (!empty($edit['databook_image'])): ?>
+                    <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+                        <a href="../uploads/characters/<?= htmlspecialchars($edit['databook_image']) ?>" target="_blank">
+                            <img src="../uploads/characters/<?= htmlspecialchars($edit['databook_image']) ?>" style="height:80px;border-radius:6px;display:block;">
+                        </a>
+                        <label style="display:flex;align-items:center;gap:6px;font-size:.75rem;text-transform:none;letter-spacing:0;color:#f87171;cursor:pointer;">
+                            <input type="checkbox" name="remove_databook"> Verwijderen
+                        </label>
+                    </div>
+                    <?php endif; ?>
+                    <div style="font-size:.72rem;color:var(--muted);margin-top:4px;">Bezoekers kunnen in het Databook wisselen tussen tekst en deze poster.</div>
                 </div>
                 <div class="form-group form-full">
                     <label>Beschrijving</label>

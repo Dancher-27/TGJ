@@ -53,7 +53,8 @@ project-tgj/
 │
 ├── uploads/            # Geüploade afbeeldingen
 ├── styles.css          # Styling
-├── database.sql        # Database schema
+├── database.sql        # Database schema (leeg)
+├── database_content.sql # Volledige database incl. alle afleveringen, characters, seizoenen
 │
 ├── index.php
 ├── characters.php
@@ -83,7 +84,14 @@ tgj
 
 Importeer het bestand:
 
-database.sql
+database_content.sql   (volledige site met alle inhoud)
+of database.sql        (alleen de lege structuur)
+
+Let op: database_content.sql bevat geen admin-account. Maak na het importeren zelf een admin-gebruiker aan
+(het wachtwoord moet een password_hash() zijn), bijvoorbeeld:
+
+php -r "echo password_hash('jouwwachtwoord', PASSWORD_DEFAULT);"
+INSERT INTO admin (username, password) VALUES ('admin', '<uitkomst van het commando hierboven>');
 
 Configureer de database connectie:
 

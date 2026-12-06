@@ -1,5 +1,6 @@
 <?php
 require_once 'includes/connection.php';
+require_once 'includes/helpers.php';
 
 // Auto-migration
 $conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS content LONGTEXT AFTER description");
@@ -76,6 +77,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 $id = (int)($_GET['id'] ?? 0);
 if (!$id) { header('Location: seasons.php'); exit(); }
 
+// Geplande afleveringen waarvan de releasetijd verstreken is → gepubliceerd
+autoReleaseEpisodes($conn);
+
 $ep = $conn->query("
     SELECT e.*, s.title AS season_title, s.number AS season_number, s.id AS season_id
     FROM episodes e JOIN seasons s ON s.id = e.season_id
@@ -83,6 +87,9 @@ $ep = $conn->query("
 ")->fetch_assoc();
 
 if (!$ep) { header('Location: seasons.php'); exit(); }
+
+// Nog niet uit: teaser met countdown i.p.v. de tekst
+if ($ep['status'] === 'upcoming') { include 'includes/episode-teaser.php'; exit(); }
 
 // All published/upcoming episodes in season for navigation
 $allEps = $conn->query("
@@ -203,8 +210,9 @@ function parseEpisodeContent(string $raw): array {
 
 // Render a single paragraph, highlighting speaker lines (e.g. "Nyssa:", "Nezzie (grinning):")
 // Shared speaker regex pieces
-// Name: uppercase start, letters/spaces/hyphens/apostrophes, max ~35 chars before colon
-define('EP_NAME_PAT', '[A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞŸ][A-Za-zÀ-ÿ\'\-]{0,20}(?:\s[A-Za-zÀ-ÿ\'\-]{1,20}){0,2}');
+// Name: hoofdletter aan het begin, max 3 woorden. Toegestaan: alle letters (ook ū, Ō), cijfers,
+// apostrofs (' ’ ‘), # / en - — dus ook "Guard #2", "SG-73", "Ryūgen", "Nezzie/Shaf"
+define('EP_NAME_PAT', '\p{Lu}[\p{L}\p{M}0-9\'’‘#\/\-]{0,20}(?:\s[\p{L}\p{M}0-9\'’‘#\/\-]{1,20}){0,2}');
 
 // Apply inline formatting: **bold** or *bold* → <strong class="ep-bold">
 function applyInline(string $html): string {
@@ -227,11 +235,18 @@ function renderLine(string $line): string {
              . ':';
     }
 
-    // Format B — "Name: dialogue" or "Name: (action) dialogue" inline
-    if (preg_match('/^(' . EP_NAME_PAT . '):\s*((?:\([^)]*\)\s*)?)(.+)/u', $t, $m)) {
+    // Format B — "Name: dialogue", "Name: (action) dialogue" of "Name (action): dialogue" inline
+    if (preg_match('/^(' . EP_NAME_PAT . ')((?:\s*\([^)]*\))?)\s*:\s*((?:\([^)]*\)\s*)?)(.+)/u', $t, $m)) {
         $name   = htmlspecialchars(trim($m[1]));
-        $action = htmlspecialchars(rtrim($m[2]));
-        $rest   = applyInline(htmlspecialchars($m[3]));
+        $pre    = htmlspecialchars(trim($m[2]));   // actie vóór de dubbele punt
+        $action = htmlspecialchars(rtrim($m[3]));  // actie ná de dubbele punt
+        $rest   = applyInline(htmlspecialchars($m[4]));
+        if ($pre) {
+            return '<span class="ep-speaker">' . $name . '</span>'
+                 . ' <span class="ep-speaker-action">' . $pre . '</span>:'
+                 . ($action ? ' <span class="ep-speaker-action">' . $action . '</span>' : '')
+                 . ' ' . $rest;
+        }
         return '<span class="ep-speaker">' . $name . ':</span>'
              . ($action ? ' <span class="ep-speaker-action">' . $action . '</span>' : '')
              . ' ' . $rest;
@@ -431,7 +446,7 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
     .ep-toc-overlay.open .ep-toc-mobile { transform: translateX(0); }
 
     /* ── STAGE / VIEWPORT ── */
-    .ep-stage { padding-bottom: 100px; overflow: hidden; }
+    .ep-stage { padding-bottom: 100px; overflow: hidden; container-type: inline-size; }
     .ep-viewport {
         will-change: transform, opacity;
         transition: transform .38s cubic-bezier(.4,0,.2,1), opacity .35s ease;
@@ -587,7 +602,12 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
         to   { opacity: 1; transform: translateY(0); }
     }
     .ep-scene-wrap {
-        margin: 3em 0;
+        /* Breekt uit de 720px-tekstkolom: tot 1100px, of de volle breedte van de leeskolom (.ep-stage) min marge.
+           margin-left centreert het blok t.o.v. de tekstkolom, die zelf gecentreerd staat in .ep-stage. */
+        --scene-gutter: 24px;
+        --scene-w: min(1100px, 100cqw - 2 * var(--scene-gutter));
+        width: var(--scene-w);
+        margin: 3em 0 3em calc(50% - var(--scene-w) / 2);
         padding: 0;
         opacity: 0;
         animation: ep-scene-in .75s ease forwards;
@@ -598,6 +618,8 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
     .ep-scene-wrap:nth-of-type(3) { animation-delay: .3s; }
     .ep-scene-frame {
         position: relative;
+        width: fit-content; max-width: 100%;
+        margin: 0 auto;
         border: 1px solid rgba(124,58,237,.35);
         border-radius: 3px;
         overflow: hidden;
@@ -615,8 +637,11 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
     .ep-scene-frame::before { top: 10px; left: 10px; border-width: 2px 0 0 2px; }
     .ep-scene-frame::after  { bottom: 10px; right: 10px; border-width: 0 2px 2px 0; }
     .ep-scene-img {
-        display: block; width: 100%; height: auto;
+        /* Liggend beeld vult de brede kolom; staand beeld wordt begrensd in hoogte (maar nooit smaller dan vroeger ~640px) */
+        display: block; width: auto; height: auto;
+        max-width: 100%; max-height: max(92vh, 960px);
         background: #080710;
+        cursor: zoom-in;
     }
     .ep-scene-vignette {
         position: absolute; inset: 0; z-index: 1; pointer-events: none;
@@ -626,6 +651,34 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
         text-align: center; font-style: italic;
         font-size: .77rem; color: rgba(167,139,250,.52);
         padding: 10px 0 0; letter-spacing: .04em; line-height: 1.6;
+    }
+
+    /* ── SCENE LIGHTBOX (klik op scène → schermvullend, klik nogmaals → 2× ingezoomd) ── */
+    .ep-lightbox {
+        position: fixed; inset: 0; z-index: 9999;
+        background: rgba(6,5,12,.94);
+        overflow: auto; overscroll-behavior: contain;
+        display: flex;
+    }
+    .ep-lightbox img {
+        margin: auto;                      /* centreert, maar blijft scrollbaar als het groter is dan het scherm */
+        max-width: calc(100vw - 32px); max-height: calc(100vh - 32px);
+        cursor: zoom-in;
+        box-shadow: 0 20px 80px rgba(0,0,0,.8);
+    }
+    .ep-lightbox.is-full img { max-width: none; max-height: none; cursor: zoom-out; }
+    .ep-lightbox-close {
+        position: fixed; top: 14px; right: 18px; z-index: 1;
+        width: 40px; height: 40px; border-radius: 50%;
+        border: 1px solid rgba(167,139,250,.35); background: rgba(15,14,23,.85);
+        color: #e8e4f0; font-size: 1.3rem; line-height: 1; cursor: pointer;
+    }
+    .ep-lightbox-close:hover { background: #7c3aed; }
+    .ep-lightbox-hint {
+        position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+        font-size: .72rem; color: rgba(232,228,240,.55);
+        background: rgba(15,14,23,.8); padding: 5px 12px; border-radius: 20px;
+        pointer-events: none; white-space: nowrap;
     }
 
     /* ── READER SETTINGS PANEL ── */
@@ -860,7 +913,7 @@ $comments = $conn->query("SELECT * FROM episode_comments WHERE episode_id=$id OR
         .ep-toc-toggle   { font-size: .66rem; padding: 5px 9px; gap: 4px; }
         .ep-nav-btn .ep-nav-name { display: none; }
         .ep-nav-btn { min-width: unset; padding: 9px 12px; }
-        .ep-scene-wrap { padding: 0; }
+        .ep-scene-wrap { padding: 0; --scene-gutter: 6px; }
         .ep-settings-panel { width: 100%; border-radius: 0; }
         /* Rating: shrink number buttons to fit 10 in a line */
         .ep-nums { gap: 4px; }
@@ -1223,7 +1276,8 @@ const ALL_EPISODES = <?= json_encode(array_map(function($e) use ($epCovers, $epR
         'number'       => (int)$e['number'],
         'title'        => $e['title'],
         'description'  => $e['description'] ?? '',
-        'content'      => $e['content'] ?? '',
+        // Tekst van nog niet uitgebrachte afleveringen nooit naar de browser sturen
+        'content'      => ($e['status'] ?? '') === 'upcoming' ? '' : ($e['content'] ?? ''),
         'release_date' => $e['release_date'] ?? '',
         'reading_time' => (int)($e['reading_time'] ?? 0),
         'status'       => $e['status'] ?? 'published',
@@ -1323,7 +1377,7 @@ function closeMobileToc() {
 }
 
 // Shared name pattern: starts uppercase, letters/hyphens/apostrophes, 1–3 words
-const EP_NAME = String.raw`[A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞŸ][A-Za-zÀ-ÿ'\-]{0,20}(?:\s[A-Za-zÀ-ÿ'\-]{1,20}){0,2}`;
+const EP_NAME = String.raw`\p{Lu}[\p{L}\p{M}0-9'’‘#/\-]{0,20}(?:\s[\p{L}\p{M}0-9'’‘#/\-]{1,20}){0,2}`;
 
 // ── Content normalizer (mirrors PHP normalizeContent) ──
 const _SPEAKER_A_NORM = new RegExp(
@@ -1411,8 +1465,8 @@ function renderSceneMarker(para) {
 
 // Format A: "Name (action):" alone on line
 const RE_SPEAKER_A = new RegExp(String.raw`^(${EP_NAME})((?:\s*\([^)]*\))?)\s*:\s*$`, 'u');
-// Format B: "Name: dialogue" or "Name: (action) dialogue" inline
-const RE_SPEAKER_B = new RegExp(String.raw`^(${EP_NAME}):\s*((?:\([^)]*\)\s*)?)(.+)`, 'u');
+// Format B: "Name: dialogue", "Name: (action) dialogue" or "Name (action): dialogue" inline
+const RE_SPEAKER_B = new RegExp(String.raw`^(${EP_NAME})((?:\s*\([^)]*\))?)\s*:\s*((?:\([^)]*\)\s*)?)(.+)`, 'u');
 
 // Apply inline formatting: **bold** or *bold*
 function applyInline(html) {
@@ -1440,8 +1494,14 @@ function renderLine(line) {
     m = t.match(RE_SPEAKER_B);
     if (m) {
         const name   = escHtml(m[1].trim());
-        const action = escHtml(m[2].trimEnd());
-        const rest   = applyInline(escHtml(m[3]));
+        const pre    = escHtml(m[2].trim());     // actie vóór de dubbele punt
+        const action = escHtml(m[3].trimEnd());  // actie ná de dubbele punt
+        const rest   = applyInline(escHtml(m[4]));
+        if (pre) {
+            return `<span class="ep-speaker">${name}</span> <span class="ep-speaker-action">${pre}</span>:`
+                 + (action ? ` <span class="ep-speaker-action">${action}</span>` : '')
+                 + ' ' + rest;
+        }
         return `<span class="ep-speaker">${name}:</span>`
              + (action ? ` <span class="ep-speaker-action">${action}</span>` : '')
              + ' ' + rest;
@@ -1564,6 +1624,11 @@ function navigate(dir) {
 
 function goToIndex(newIdx, dir) {
     if (newIdx === currentIdx || isAnimating) return;
+    // Upcoming aflevering → naar de teaser-pagina met countdown (de tekst zit niet in ALL_EPISODES)
+    if (ALL_EPISODES[newIdx]?.status === 'upcoming') {
+        location.href = `episode.php?id=${ALL_EPISODES[newIdx].id}`;
+        return;
+    }
     if (dir === undefined) dir = newIdx > currentIdx ? 1 : -1;
     isAnimating = true;
 
@@ -1640,11 +1705,12 @@ function goToIndex(newIdx, dir) {
         history.pushState({ epId: ep.id, idx: currentIdx }, '', `?id=${ep.id}`);
         document.title = `${ep.title} — The Greatest Journey`;
 
-        // Update fav button and rating for the new episode
-        refreshEpFavBtn();
-        refreshRating();
-        timerSwitch(ep.id);
-        renderRelated();
+        // Update fav button and rating for the new episode.
+        // Elk apart afgevangen: een fout in een bijfunctie mag de slide-in nooit blokkeren
+        // (anders blijft de tekst onzichtbaar en reageren de knoppen niet meer).
+        [refreshEpFavBtn, refreshRating, () => timerSwitch(ep.id), renderRelated].forEach(fn => {
+            try { fn(); } catch (err) { console.error(err); }
+        });
 
         // Scroll top
         window.scrollTo({ top: 0, behavior: 'instant' });
@@ -2060,7 +2126,7 @@ function renderRelated() {
         const col = e.avg_rating >= 1 ? epcRatingColorFallback(e.avg_rating) : '';
         return `<button class="ep-rel-card" onclick="goToIndex(${i})">
             <div class="ep-rel-num">Afl. ${e.number}</div>
-            <div class="ep-rel-title">${escH(e.title)}</div>
+            <div class="ep-rel-title">${escHtml(e.title)}</div>
             ${e.avg_rating >= 1 ? `<div class="ep-rel-rating" style="color:${col}">★ ${e.avg_rating.toFixed(1)}</div>` : ''}
         </button>`;
     }
@@ -2286,6 +2352,62 @@ window.addEventListener('beforeunload', _timerFlush);
 // Init on page load
 _timerReset(ALL_EPISODES[currentIdx].id);
 _updateReadChip();
+
+// ── Scene lightbox ──
+// Delegatie op document: scènes worden zowel door PHP als door de JS-renderer (bij afleveringswissel) gemaakt.
+// De overlay hangt aan <body>, want .ep-viewport heeft will-change:transform en zou position:fixed insluiten.
+let _lightbox = null;
+function openSceneLightbox(src, alt) {
+    closeSceneLightbox();
+    const box = document.createElement('div');
+    box.className = 'ep-lightbox';
+    box.tabIndex = -1;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.innerHTML = '<button type="button" class="ep-lightbox-close" aria-label="Sluiten">×</button>'
+                  + '<img alt="">'
+                  + '<div class="ep-lightbox-hint">Klik op de afbeelding om in te zoomen · Esc om te sluiten</div>';
+    const img = box.querySelector('img');
+    img.src = src;
+    img.alt = alt || '';
+    box.addEventListener('click', e => {
+        if (e.target === img) {
+            // Wissel tussen passend en 2× vergroot; zoom in rond het aangeklikte punt.
+            // (2× i.p.v. "ware grootte": veel scènes passen op een groot scherm al op ware grootte)
+            const r  = img.getBoundingClientRect();
+            const fx = (e.clientX - r.left) / r.width;
+            const fy = (e.clientY - r.top)  / r.height;
+            box.classList.toggle('is-full');
+            img.style.width = box.classList.contains('is-full') ? Math.round(r.width * 2) + 'px' : '';
+            if (box.classList.contains('is-full')) {
+                box.scrollLeft = img.offsetWidth  * fx - box.clientWidth  / 2;
+                box.scrollTop  = img.offsetHeight * fy - box.clientHeight / 2;
+            }
+            return;
+        }
+        closeSceneLightbox();   // klik op achtergrond of ×
+    });
+    document.body.appendChild(box);
+    document.body.style.overflow = 'hidden';
+    box.focus();
+    _lightbox = box;
+}
+function closeSceneLightbox() {
+    if (!_lightbox) return;
+    _lightbox.remove();
+    _lightbox = null;
+    document.body.style.overflow = '';
+}
+document.addEventListener('click', e => {
+    const img = e.target.closest('.ep-scene-img');
+    if (img) openSceneLightbox(img.currentSrc || img.src, img.alt);
+});
+// Capture-fase op window: loopt vóór de pijltjes-navigatie op document, zodat pijltjes dan de afbeelding scrollen
+window.addEventListener('keydown', e => {
+    if (!_lightbox) return;
+    if (e.key === 'Escape') closeSceneLightbox();
+    e.stopPropagation();
+}, true);
 </script>
 
 <div class="ep-timer-badge" id="ep-timer-badge"></div>

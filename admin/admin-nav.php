@@ -16,3 +16,4 @@
         <a href="logout.php" style="color:#f87171;">Uitloggen</a>
     </div>
 </nav>
+ 

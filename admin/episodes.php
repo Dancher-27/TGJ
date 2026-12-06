@@ -9,6 +9,7 @@ $conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS content LONGTEXT AFT
 $conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS sort_order INT DEFAULT 0 AFTER release_date");
 $conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS status ENUM('draft','published','upcoming') NOT NULL DEFAULT 'published' AFTER sort_order");
 $conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS reading_time INT DEFAULT 0 AFTER status");
+$conn->query("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS release_time TIME DEFAULT NULL AFTER release_date");
 $conn->query("CREATE TABLE IF NOT EXISTS episode_covers (
     id INT AUTO_INCREMENT PRIMARY KEY,
     episode_id INT NOT NULL,
@@ -17,6 +18,16 @@ $conn->query("CREATE TABLE IF NOT EXISTS episode_covers (
     sort_order INT DEFAULT 0,
     FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE
 )");
+
+// ── POST TE GROOT ──
+// Bij overschrijding van post_max_size gooit PHP $_POST en $_FILES leeg weg; zonder deze check
+// zou de AJAX-upload HTML terugkrijgen i.p.v. JSON. Speelt vooral bij meerdere scène-afbeeldingen.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST) && empty($_FILES)
+    && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+    header('Content-Type: application/json');
+    echo json_encode(['ok' => false, 'error' => 'Te veel of te grote bestanden in één keer (max. ' . ini_get('post_max_size') . ' totaal). Upload ze in kleinere groepjes.']);
+    exit();
+}
 
 // ── COVER UPLOAD (AJAX) ──
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload_cover'])) {
@@ -71,6 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_episode'])) {
     $desc    = trim($_POST['description'] ?? '');
     $content = trim($_POST['content'] ?? '');
     $rel     = !empty($_POST['release_date']) ? $_POST['release_date'] : null;
+    $relTime = ($rel && preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $_POST['release_time'] ?? '')) ? $_POST['release_time'] : null;
     $ord     = (int)($_POST['sort_order'] ?? 0);
     $status  = in_array($_POST['status'] ?? '', ['draft','published','upcoming']) ? $_POST['status'] : 'published';
 
@@ -79,37 +91,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_episode'])) {
     $readingTime = $wordCount > 0 ? max(1, (int)ceil($wordCount / 200)) : 0;
 
     if ($eid) {
-        $stmt = $conn->prepare("UPDATE episodes SET season_id=?,number=?,title=?,description=?,content=?,release_date=?,sort_order=?,status=?,reading_time=? WHERE id=?");
-        $stmt->bind_param("iissssisii", $sid, $num, $title, $desc, $content, $rel, $ord, $status, $readingTime, $eid);
+        $stmt = $conn->prepare("UPDATE episodes SET season_id=?,number=?,title=?,description=?,content=?,release_date=?,release_time=?,sort_order=?,status=?,reading_time=? WHERE id=?");
+        $stmt->bind_param("iisssssisii", $sid, $num, $title, $desc, $content, $rel, $relTime, $ord, $status, $readingTime, $eid);
         $stmt->execute();
         $redir = "episodes.php?season=$sid&msg=ok:Aflevering+bijgewerkt.";
     } else {
-        $stmt = $conn->prepare("INSERT INTO episodes (season_id,number,title,description,content,release_date,sort_order,status,reading_time) VALUES (?,?,?,?,?,?,?,?,?)");
-        $stmt->bind_param("iissssisi", $sid, $num, $title, $desc, $content, $rel, $ord, $status, $readingTime);
+        $stmt = $conn->prepare("INSERT INTO episodes (season_id,number,title,description,content,release_date,release_time,sort_order,status,reading_time) VALUES (?,?,?,?,?,?,?,?,?,?)");
+        $stmt->bind_param("iisssssisi", $sid, $num, $title, $desc, $content, $rel, $relTime, $ord, $status, $readingTime);
         $stmt->execute();
         $redir = "episodes.php?season=$sid&msg=ok:Aflevering+toegevoegd.";
     }
     header("Location: $redir"); exit();
 }
 
-// UPLOAD SCENE IMAGE (AJAX — returns JSON, per episode folder)
+// UPLOAD SCENE IMAGES (AJAX — returns JSON, per episode folder, één of meerdere tegelijk)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload_scene'])) {
     header('Content-Type: application/json');
     $epId = (int)($_POST['episode_id'] ?? 0);
     if (!$epId) { echo json_encode(['ok' => false, 'error' => 'Geen aflevering ID.']); exit(); }
     $dir = __DIR__ . '/../uploads/scenes/ep_' . $epId;
     @mkdir($dir, 0755, true);
-    if (!empty($_FILES['scene_img']['tmp_name'])) {
-        $ext = strtolower(pathinfo($_FILES['scene_img']['name'], PATHINFO_EXTENSION));
-        if (in_array($ext, ['jpg','jpeg','png','webp','gif'])) {
-            $fname = 'scene_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
-            move_uploaded_file($_FILES['scene_img']['tmp_name'], $dir . '/' . $fname);
-            echo json_encode(['ok' => true, 'file' => $fname, 'ep_id' => $epId]);
-        } else {
-            echo json_encode(['ok' => false, 'error' => 'Alleen jpg, png, webp of gif toegestaan.']);
+
+    // scene_img[] levert arrays; cast zorgt dat een enkel bestand dezelfde code volgt
+    $names = (array)($_FILES['scene_img']['name'] ?? []);
+    $tmps  = (array)($_FILES['scene_img']['tmp_name'] ?? []);
+
+    $files  = [];   // geslaagde uploads
+    $errors = [];
+    foreach ($names as $i => $name) {
+        $tmp = $tmps[$i] ?? '';
+        if (empty($tmp)) continue;
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['jpg','jpeg','png','webp','gif'])) {
+            $errors[] = $name . ': alleen jpg, png, webp of gif.';
+            continue;
         }
-    } else {
+        $fname = 'scene_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+        if (move_uploaded_file($tmp, $dir . '/' . $fname)) $files[] = $fname;
+        else $errors[] = $name . ': upload mislukt.';
+    }
+
+    if (empty($files) && empty($errors)) {
         echo json_encode(['ok' => false, 'error' => 'Geen bestand geselecteerd.']);
+    } else {
+        echo json_encode([
+            'ok'    => !empty($files),
+            'files' => $files,
+            'ep_id' => $epId,
+            'error' => $errors ? implode(' ', $errors) : null,
+        ]);
     }
     exit();
 }
@@ -130,6 +160,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_scene'])) {
 }
 
 if (isset($_GET['msg'])) $msg = urldecode($_GET['msg']);
+
+// Geplande afleveringen waarvan de releasetijd verstreken is → gepubliceerd
+require_once '../includes/helpers.php';
+autoReleaseEpisodes($conn);
 
 $edit = null;
 $editCovers = [];
@@ -305,21 +339,44 @@ $statusColors = ['draft' => '#f59e0b', 'published' => '#22c55e', 'upcoming' => '
 
                 <div class="form-group">
                     <label>Status</label>
-                    <select name="status" class="form-control">
-                        <?php foreach ($statusLabels as $k => $v): ?>
+                    <select name="status" id="ep-status" class="form-control">
+                        <?php foreach (['draft' => '✏️ Concept (verborgen voor lezers)', 'upcoming' => '🔒 Binnenkort (zichtbaar + countdown)', 'published' => '✅ Gepubliceerd (leesbaar)'] as $k => $v): ?>
                         <option value="<?= $k ?>" <?= ($edit['status'] ?? 'published') === $k ? 'selected' : '' ?>><?= $v ?></option>
                         <?php endforeach; ?>
                     </select>
                     <div style="font-size:.72rem;color:var(--muted);margin-top:4px;">
                         <strong>Concept</strong> = alleen jij ziet het · <strong>Binnenkort</strong> = zichtbaar maar vergrendeld · <strong>Gepubliceerd</strong> = leesbaar
                     </div>
+                    <div id="ep-status-warn" style="display:none;font-size:.75rem;font-weight:600;color:#f59e0b;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);border-radius:8px;padding:7px 10px;margin-top:6px;">
+                        ⚠️ Deze aflevering heeft een releasedatum, maar staat op <strong>Concept</strong>: lezers zien hem dan helemaal niet. Kies <strong>🔒 Binnenkort</strong> om hem met countdown te tonen.
+                    </div>
                 </div>
 
                 <div class="form-group">
-                    <label>Releasedatum</label>
-                    <input type="date" name="release_date" class="form-control"
-                        value="<?= $edit['release_date'] ?? '' ?>">
+                    <label>Releasedatum &amp; tijd</label>
+                    <div style="display:flex;gap:8px;">
+                        <input type="date" name="release_date" class="form-control"
+                            value="<?= $edit['release_date'] ?? '' ?>">
+                        <input type="time" name="release_time" class="form-control" style="max-width:130px;"
+                            value="<?= !empty($edit['release_time']) ? substr($edit['release_time'], 0, 5) : '' ?>">
+                    </div>
+                    <div style="font-size:.72rem;color:var(--muted);margin-top:4px;">
+                        Bij <strong>Binnenkort</strong> + datum ziet de lezer een countdown. Op dat moment wordt de aflevering automatisch gepubliceerd. Geen tijd = 00:00.
+                    </div>
                 </div>
+                <script>
+                // Waarschuw als er een releasedatum is ingevuld terwijl de status op Concept staat
+                (function() {
+                    const st = document.getElementById('ep-status');
+                    const dt = document.querySelector('input[name="release_date"]');
+                    const warn = document.getElementById('ep-status-warn');
+                    if (!st || !dt || !warn) return;
+                    const check = () => { warn.style.display = (st.value === 'draft' && dt.value) ? 'block' : 'none'; };
+                    st.addEventListener('change', check);
+                    dt.addEventListener('input', check);
+                    check();
+                })();
+                </script>
 
                 <div class="form-group form-full">
                     <label>Korte beschrijving <span style="color:var(--muted);font-weight:400;">(samenvatting / teaser)</span></label>
@@ -403,16 +460,19 @@ $statusColors = ['draft' => '#f59e0b', 'published' => '#22c55e', 'upcoming' => '
                         </p>
                         <?php else: ?>
                         <p style="font-size:.76rem;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-                            Upload een afbeelding → klik op het tekstveld onder de foto → alles selecteren met <kbd>Ctrl+A</kbd> → kopiëren met <kbd>Ctrl+C</kbd> → plakken in de tekst op de gewenste plek met <kbd>Ctrl+V</kbd>.
+                            Upload een of meer afbeeldingen → klik op het tekstveld onder de foto → alles selecteren met <kbd>Ctrl+A</kbd> → kopiëren met <kbd>Ctrl+C</kbd> → plakken in de tekst op de gewenste plek met <kbd>Ctrl+V</kbd>.
                         </p>
                         <!-- Upload — NOTE: this is a plain div, NOT a <form>, because we are already inside the episode <form> -->
                         <div class="scene-upload-row">
                             <div>
-                                <label style="font-size:.72rem;font-weight:700;color:var(--muted);display:block;margin-bottom:5px;">Afbeelding toevoegen</label>
-                                <input type="file" id="scene-file-input" accept="image/jpeg,image/png,image/webp,image/gif" class="form-control" style="max-width:280px;font-size:.8rem;">
+                                <label style="font-size:.72rem;font-weight:700;color:var(--muted);display:block;margin-bottom:5px;">Afbeelding(en) toevoegen</label>
+                                <input type="file" id="scene-file-input" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="form-control" style="max-width:280px;font-size:.8rem;">
                             </div>
                             <button type="button" id="scene-upload-btn" class="btn btn-gold" style="white-space:nowrap;">Uploaden</button>
                             <span id="scene-upload-msg" style="font-size:.75rem;display:none;align-self:center;"></span>
+                            <div style="flex-basis:100%;font-size:.65rem;color:var(--muted);">
+                                Meerdere tegelijk: houd <kbd>Ctrl</kbd> ingedrukt bij het kiezen (max. <?= (int)ini_get('max_file_uploads') ?: 20 ?> per keer).
+                            </div>
                         </div>
                         <!-- Existing scene images for THIS episode -->
                         <?php
@@ -522,7 +582,7 @@ $statusColors = ['draft' => '#f59e0b', 'published' => '#22c55e', 'upcoming' => '
                     </span>
                 </td>
                 <td>S<?= $ep['season_number'] ?> — <?= htmlspecialchars($ep['season_title']) ?></td>
-                <td><?= $ep['release_date'] ? date('d M Y', strtotime($ep['release_date'])) : '—' ?></td>
+                <td><?= $ep['release_date'] ? date('d M Y', strtotime($ep['release_date'])) . (!empty($ep['release_time']) ? ' · ' . substr($ep['release_time'], 0, 5) : '') : '—' ?></td>
                 <td class="tbl-actions">
                     <?php if ($epStatus === 'published'): ?>
                     <a href="../episode.php?id=<?= $ep['id'] ?>" target="_blank" class="btn-edit" style="background:var(--primary-light);color:var(--primary);">Bekijken</a>
@@ -540,6 +600,7 @@ $statusColors = ['draft' => '#f59e0b', 'published' => '#22c55e', 'upcoming' => '
 
 <script>
 const EPISODE_ID = <?= (int)($edit['id'] ?? 0) ?>;
+const MAX_SCENE_UPLOADS = <?= (int)ini_get('max_file_uploads') ?: 20 ?>;
 
 // ── Copy marker to clipboard ──
 function copyMarker(marker, el) {
@@ -597,22 +658,30 @@ if (uploadBtn) {
         const fileInput = document.getElementById('scene-file-input');
         const msgEl     = document.getElementById('scene-upload-msg');
         if (!fileInput || !fileInput.files.length) {
-            showSceneMsg(msgEl, 'Kies eerst een afbeelding.', 'var(--danger)'); return;
+            showSceneMsg(msgEl, 'Kies eerst een of meer afbeeldingen.', 'var(--danger)'); return;
+        }
+        const chosen = Array.from(fileInput.files);
+        if (chosen.length > MAX_SCENE_UPLOADS) {
+            showSceneMsg(msgEl, 'Maximaal ' + MAX_SCENE_UPLOADS + ' afbeeldingen tegelijk.', 'var(--danger)'); return;
         }
         const fd = new FormData();
         fd.append('upload_scene', '1');
         fd.append('episode_id', EPISODE_ID);
-        fd.append('scene_img', fileInput.files[0]);
+        chosen.forEach(file => fd.append('scene_img[]', file));
         uploadBtn.disabled = true;
-        uploadBtn.textContent = 'Bezig...';
+        uploadBtn.textContent = chosen.length > 1 ? 'Bezig... (' + chosen.length + ')' : 'Bezig...';
         msgEl.style.display = 'none';
         try {
             const res  = await fetch('episodes.php', { method: 'POST', body: fd });
             const data = await res.json();
             if (data.ok) {
-                addSceneCard(data.file, data.ep_id);
+                // omgekeerd invoegen: elke kaart komt vooraan, zo blijft de gekozen volgorde staan
+                const uploaded = data.files || [];
+                uploaded.slice().reverse().forEach(f => addSceneCard(f, data.ep_id));
                 fileInput.value = '';
-                showSceneMsg(msgEl, '✓ Geüpload!', 'var(--primary)');
+                const okMsg = '✓ ' + uploaded.length + (uploaded.length === 1 ? ' afbeelding' : ' afbeeldingen') + ' geüpload!';
+                if (data.error) showSceneMsg(msgEl, okMsg + ' ' + data.error, 'var(--danger)');
+                else            showSceneMsg(msgEl, okMsg, 'var(--primary)');
             } else {
                 showSceneMsg(msgEl, data.error || 'Upload mislukt.', 'var(--danger)');
             }
@@ -768,7 +837,7 @@ function togglePreview() {
     if (_previewOpen) updatePreview();
 }
 
-const EP_NAME_RE = String.raw`[A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞŸ][A-Za-zÀ-ÿ'\-]{0,20}(?:\s[A-Za-zÀ-ÿ'\-]{1,20}){0,2}`;
+const EP_NAME_RE = String.raw`\p{Lu}[\p{L}\p{M}0-9'’‘#/\-]{0,20}(?:\s[\p{L}\p{M}0-9'’‘#/\-]{1,20}){0,2}`;
 const _PREVIEW_SPEAKER_A = new RegExp(String.raw`^${EP_NAME_RE}(?:\s*\([^)]*\))?\s*:\s*$`, 'u');
 
 function normalizeContent(raw) {
@@ -794,7 +863,7 @@ function normalizeContent(raw) {
     return spaced.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 const RE_SPK_A   = new RegExp(String.raw`^(${EP_NAME_RE})((?:\s*\([^)]*\))?)\s*:\s*$`, 'u');
-const RE_SPK_B   = new RegExp(String.raw`^(${EP_NAME_RE}):\s*((?:\([^)]*\)\s*)?)(.+)`, 'u');
+const RE_SPK_B   = new RegExp(String.raw`^(${EP_NAME_RE})((?:\s*\([^)]*\))?)\s*:\s*((?:\([^)]*\)\s*)?)(.+)`, 'u');
 
 function previewEscHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -809,7 +878,13 @@ function previewLine(line) {
     let m = t.match(RE_SPK_A);
     if (m) return `<span class="ep-speaker">${previewEscHtml(m[1].trim())}</span>${m[2] ? ` <span class="ep-speaker-action">${previewEscHtml(m[2].trim())}</span>` : ''}:`;
     m = t.match(RE_SPK_B);
-    if (m) return `<span class="ep-speaker">${previewEscHtml(m[1].trim())}:</span>${m[2] ? ` <span class="ep-speaker-action">${previewEscHtml(m[2].trimEnd())}</span>` : ''} ${previewInline(previewEscHtml(m[3]))}`;
+    if (m) {
+        const name   = previewEscHtml(m[1].trim());
+        const pre    = m[2].trim() ? ` <span class="ep-speaker-action">${previewEscHtml(m[2].trim())}</span>` : '';
+        const action = m[3] ? ` <span class="ep-speaker-action">${previewEscHtml(m[3].trimEnd())}</span>` : '';
+        const label  = pre ? `<span class="ep-speaker">${name}</span>${pre}:` : `<span class="ep-speaker">${name}:</span>`;
+        return `${label}${action} ${previewInline(previewEscHtml(m[4]))}`;
+    }
     return previewInline(previewEscHtml(line));
 }
 

@@ -449,6 +449,72 @@ require_once 'includes/helpers.php';
             color: var(--muted);
         }
 
+        /* ── VIEW SWITCH (tekst / cinematic) ── */
+        .db-view-switch {
+            display: flex; justify-content: flex-end;
+            padding: 14px 20px 0;
+            background: var(--navbar-bg);
+        }
+        .db-entry.view-cine .db-view-switch { background: #0d0c14; }
+        .db-switch {
+            display: inline-flex; gap: 2px; padding: 3px;
+            background: rgba(255,255,255,.07);
+            border: 1px solid rgba(255,255,255,.12);
+            border-radius: 100px;
+        }
+        .db-switch button {
+            border: none; background: transparent; cursor: pointer;
+            font-family: inherit; font-size: .72rem; font-weight: 700; letter-spacing: .03em;
+            color: rgba(255,255,255,.55);
+            padding: 6px 14px; border-radius: 100px;
+            transition: background .15s, color .15s;
+        }
+        .db-switch button:hover { color: #fff; }
+        .db-switch button.active { background: var(--primary); color: #fff; box-shadow: 0 2px 10px rgba(124,58,237,.45); }
+
+        .db-entry.view-cine .db-textview { display: none; }
+        .db-entry:not(.view-cine) .db-cine { display: none; }
+
+        /* ── CINEMATIC VIEW ── */
+        .db-cine {
+            background: radial-gradient(ellipse at 50% 0%, rgba(124,58,237,.22) 0%, transparent 60%), #0d0c14;
+            padding: 20px 28px 36px;
+            text-align: center;
+        }
+        .db-cine-img {
+            display: block; margin: 0 auto;
+            width: 100%; max-width: 820px; height: auto;
+            border-radius: 6px;
+            box-shadow: 0 18px 60px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.06);
+            cursor: zoom-in;
+            animation: db-cine-in .45s ease;
+        }
+        @keyframes db-cine-in { from { opacity: 0; transform: translateY(10px) scale(.99); } to { opacity: 1; transform: none; } }
+        .db-cine-hint { margin-top: 12px; font-size: .7rem; color: rgba(255,255,255,.3); }
+
+        .db-tab-cine {
+            font-size: .58rem; font-weight: 800; letter-spacing: .06em;
+            padding: 2px 6px; border-radius: 100px; flex-shrink: 0;
+            background: rgba(212,175,55,.15); color: var(--gold-light, #f0d77a);
+            border: 1px solid rgba(212,175,55,.3);
+        }
+
+        /* Fullscreen poster */
+        .db-lightbox {
+            position: fixed; inset: 0; z-index: 1000;
+            background: rgba(5,4,10,.94);
+            display: none; overflow: auto; cursor: zoom-out;
+            padding: 24px;
+        }
+        .db-lightbox.open { display: block; }
+        .db-lightbox img { display: block; margin: 0 auto; max-width: 100%; height: auto; box-shadow: 0 0 80px rgba(0,0,0,.8); }
+        .db-lightbox-close {
+            position: fixed; top: 14px; right: 18px;
+            width: 40px; height: 40px; border-radius: 50%;
+            border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08);
+            color: #fff; font-size: 1.3rem; cursor: pointer;
+        }
+
         /* ── dp-* parser styles live in styles.css ── */
 
         /* Responsive */
@@ -531,6 +597,9 @@ require_once 'includes/helpers.php';
                         <div class="db-tab-name"><?= htmlspecialchars($c['name']) ?></div>
                         <div class="db-tab-role"><?= $roleLabels[$c['role']] ?? $c['role'] ?></div>
                     </div>
+                    <?php if (!empty($c['databook_image']) && file_exists(__DIR__ . '/uploads/characters/' . $c['databook_image'])): ?>
+                    <span class="db-tab-cine" title="Cinematic databook beschikbaar">🎬</span>
+                    <?php endif; ?>
                 </button>
                 <?php endforeach; ?>
                 <?php endforeach; ?>
@@ -554,9 +623,27 @@ require_once 'includes/helpers.php';
                 $seas   = $allSeasons[$c['id']] ?? [];
                 $roleColor   = $roleColors[$c['role']] ?? '#6b7280';
                 $statusColor = $statusColors[$c['status']] ?? '#6b7280';
+                $cineImg = !empty($c['databook_image']) ? 'uploads/characters/' . $c['databook_image'] : '';
+                $hasCine = $cineImg && file_exists(__DIR__ . '/' . $cineImg);
             ?>
-            <div class="db-entry" id="db-<?= $c['id'] ?>">
+            <div class="db-entry" id="db-<?= $c['id'] ?>"<?= $hasCine ? ' data-has-cine="1"' : '' ?>>
 
+                <?php if ($hasCine): ?>
+                <div class="db-view-switch">
+                    <div class="db-switch" role="tablist" aria-label="Weergave">
+                        <button type="button" data-view="text" onclick="setDbView('text')">📄 Tekst</button>
+                        <button type="button" data-view="cine" onclick="setDbView('cine')">🎬 Cinematic</button>
+                    </div>
+                </div>
+                <div class="db-cine">
+                    <img src="<?= htmlspecialchars($cineImg) ?>" class="db-cine-img" loading="lazy"
+                         alt="Databook — <?= htmlspecialchars($c['name']) ?>"
+                         onclick="openDbLightbox(this.src, this.alt)">
+                    <div class="db-cine-hint">Klik op de poster om hem op volle grootte te bekijken</div>
+                </div>
+                <?php endif; ?>
+
+                <div class="db-textview">
                 <!-- Header -->
                 <div class="db-entry-header">
                     <div class="db-portrait-wrap">
@@ -696,6 +783,7 @@ require_once 'includes/helpers.php';
                     <?php endif; ?>
 
                 </div>
+                </div><!-- /db-textview -->
             </div>
             <?php endforeach; ?>
 
@@ -721,11 +809,49 @@ function animateBars(entry) {
     });
 }
 
+// ── Weergave: tekst of cinematic (keuze wordt onthouden, standaard cinematic als er een poster is) ──
+const DB_VIEW_KEY = 'tgj_db_view';
+function getDbView() { return localStorage.getItem(DB_VIEW_KEY) === 'text' ? 'text' : 'cine'; }
+function applyDbView(entry) {
+    const cine = entry.dataset.hasCine === '1' && getDbView() === 'cine';
+    entry.classList.toggle('view-cine', cine);
+    entry.querySelectorAll('.db-switch button').forEach(b =>
+        b.classList.toggle('active', b.dataset.view === (cine ? 'cine' : 'text')));
+}
+function setDbView(view) {
+    localStorage.setItem(DB_VIEW_KEY, view);
+    document.querySelectorAll('.db-entry[data-has-cine]').forEach(applyDbView);
+    const active = document.querySelector('.db-entry.active');
+    if (active && view === 'text') animateBars(active);
+}
+
+// ── Poster op volle grootte ──
+function openDbLightbox(src, alt) {
+    let lb = document.getElementById('dbLightbox');
+    if (!lb) {
+        lb = document.createElement('div');
+        lb.id = 'dbLightbox';
+        lb.className = 'db-lightbox';
+        lb.innerHTML = '<button type="button" class="db-lightbox-close" aria-label="Sluiten">×</button><img alt="">';
+        lb.addEventListener('click', closeDbLightbox);
+        document.body.appendChild(lb);
+    }
+    const img = lb.querySelector('img');
+    img.src = src; img.alt = alt || '';
+    lb.classList.add('open');
+    document.body.style.overflow = 'hidden';
+}
+function closeDbLightbox() {
+    document.getElementById('dbLightbox')?.classList.remove('open');
+    document.body.style.overflow = '';
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDbLightbox(); });
+
 function openTab(id) {
     document.querySelectorAll('.db-entry').forEach(e => e.classList.remove('active'));
     document.querySelectorAll('.db-tab').forEach(t => t.classList.remove('active'));
     const entry = document.getElementById('db-' + id);
-    if (entry) { entry.classList.add('active'); animateBars(entry); }
+    if (entry) { applyDbView(entry); entry.classList.add('active'); animateBars(entry); }
     document.querySelectorAll('.db-tab[data-id="'+id+'"]').forEach(t => t.classList.add('active'));
     const def = document.getElementById('dbDefault');
     if (def) def.style.display = entry ? 'none' : '';

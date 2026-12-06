@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     description  TEXT,
     content      LONGTEXT,
     release_date DATE DEFAULT NULL,
+    release_time TIME DEFAULT NULL,
     sort_order   INT DEFAULT 0,
     status       ENUM('draft','published','upcoming') NOT NULL DEFAULT 'published',
     reading_time INT DEFAULT 0,
@@ -91,6 +92,7 @@ CREATE TABLE IF NOT EXISTS characters (
     backstory    TEXT,
     abilities    TEXT,
     image        VARCHAR(255) DEFAULT NULL,
+    databook_image VARCHAR(255) DEFAULT NULL,
     is_spoiler   TINYINT(1) DEFAULT 0,
     sort_order   INT DEFAULT 0,
     FOREIGN KEY (faction_id) REFERENCES factions(id) ON DELETE SET NULL

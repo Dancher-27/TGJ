@@ -233,7 +233,7 @@ $featuredChars = $conn->query("
         const label = document.getElementById('continue-reading-label');
         if (!wrap || !btn || !label) return;
         label.textContent = `S${last.seasonNum} · Afl. ${last.number} — ${last.title}`;
-        btn.href = `/Portofolio-opdrachten/project-tgj/episode.php?id=${last.id}`;
+        btn.href = `episode.php?id=${last.id}`;
         wrap.style.display = 'block';
     } catch {}
 })();

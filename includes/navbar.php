@@ -1,18 +1,18 @@
 <?php $current = basename($_SERVER['PHP_SELF']); ?>
 <nav class="tgj-nav">
-    <a href="/Portofolio-opdrachten/project-tgj/index.php" class="tgj-brand">
+    <a href="index.php" class="tgj-brand">
         <span class="brand-emblem">⚔</span>
         <span class="brand-text">The Greatest Journey</span>
     </a>
     <div class="tgj-nav-links">
-        <a href="/Portofolio-opdrachten/project-tgj/index.php"      class="<?= $current==='index.php'           ?'active':'' ?>">Home</a>
-        <a href="/Portofolio-opdrachten/project-tgj/timeline.php"   class="<?= $current==='timeline.php'        ?'active':'' ?>">Tijdlijn</a>
-        <a href="/Portofolio-opdrachten/project-tgj/seasons.php"    class="<?= $current==='seasons.php'         ?'active':'' ?>">Seizoenen</a>
-        <a href="/Portofolio-opdrachten/project-tgj/characters.php" class="<?= in_array($current,['characters.php','character.php'])?'active':'' ?>">Characters</a>
-        <a href="/Portofolio-opdrachten/project-tgj/lore.php"       class="<?= $current==='lore.php'            ?'active':'' ?>">Lore</a>
-        <a href="/Portofolio-opdrachten/project-tgj/gallery.php"    class="<?= $current==='gallery.php'         ?'active':'' ?>">Gallery</a>
-        <a href="/Portofolio-opdrachten/project-tgj/databook.php"  class="<?= $current==='databook.php'        ?'active':'' ?>">Databook</a>
-        <a href="/Portofolio-opdrachten/project-tgj/favorieten.php" class="<?= $current==='favorieten.php'     ?'active':'' ?>" id="nav-fav-link">❤ Favorieten</a>
+        <a href="index.php"      class="<?= $current==='index.php'           ?'active':'' ?>">Home</a>
+        <a href="timeline.php"   class="<?= $current==='timeline.php'        ?'active':'' ?>">Tijdlijn</a>
+        <a href="seasons.php"    class="<?= $current==='seasons.php'         ?'active':'' ?>">Seizoenen</a>
+        <a href="characters.php" class="<?= in_array($current,['characters.php','character.php'])?'active':'' ?>">Characters</a>
+        <a href="lore.php"       class="<?= $current==='lore.php'            ?'active':'' ?>">Lore</a>
+        <a href="gallery.php"    class="<?= $current==='gallery.php'         ?'active':'' ?>">Gallery</a>
+        <a href="databook.php"  class="<?= $current==='databook.php'        ?'active':'' ?>">Databook</a>
+        <a href="favorieten.php" class="<?= $current==='favorieten.php'     ?'active':'' ?>" id="nav-fav-link">❤ Favorieten</a>
     </div>
 
     <!-- Global search -->
@@ -34,14 +34,14 @@
     <button class="nav-burger" id="navBurger" onclick="toggleMobileNav()">☰</button>
 </nav>
 <div class="tgj-mobile-menu" id="mobileMenu">
-    <a href="/Portofolio-opdrachten/project-tgj/index.php">Home</a>
-    <a href="/Portofolio-opdrachten/project-tgj/timeline.php">Tijdlijn</a>
-    <a href="/Portofolio-opdrachten/project-tgj/seasons.php">Seizoenen</a>
-    <a href="/Portofolio-opdrachten/project-tgj/characters.php">Characters</a>
-    <a href="/Portofolio-opdrachten/project-tgj/lore.php">Lore</a>
-    <a href="/Portofolio-opdrachten/project-tgj/gallery.php">Gallery</a>
-    <a href="/Portofolio-opdrachten/project-tgj/databook.php">Databook</a>
-    <a href="/Portofolio-opdrachten/project-tgj/favorieten.php">❤ Favorieten</a>
+    <a href="index.php">Home</a>
+    <a href="timeline.php">Tijdlijn</a>
+    <a href="seasons.php">Seizoenen</a>
+    <a href="characters.php">Characters</a>
+    <a href="lore.php">Lore</a>
+    <a href="gallery.php">Gallery</a>
+    <a href="databook.php">Databook</a>
+    <a href="favorieten.php">❤ Favorieten</a>
 </div>
 
 <style>
@@ -190,8 +190,8 @@ document.getElementById('tgjSearchInput')?.addEventListener('input', function() 
 
     _tgjSearchTimer = setTimeout(async () => {
         try {
-            const base = document.querySelector('base')?.href || '/Portofolio-opdrachten/project-tgj/';
-            const r = await fetch(`/Portofolio-opdrachten/project-tgj/search.php?q=${encodeURIComponent(q)}`);
+            const base = document.querySelector('base')?.href || '';
+            const r = await fetch(`search.php?q=${encodeURIComponent(q)}`);
             const data = await r.json();
 
             if (!data.results.length) {
@@ -212,10 +212,10 @@ document.getElementById('tgjSearchInput')?.addEventListener('input', function() 
                 items.forEach(item => {
                     const color = typeColors[type] || '#6b7280';
                     const iconContent = item.image
-                        ? `<img src="/Portofolio-opdrachten/project-tgj/${escH(item.image)}" alt="">`
+                        ? `<img src="${escH(item.image)}" alt="">`
                         : item.icon;
                     html += `
-                    <a class="sr-item" href="/Portofolio-opdrachten/project-tgj/${escH(item.url)}" onclick="tgjCloseSearch()">
+                    <a class="sr-item" href="${escH(item.url)}" onclick="tgjCloseSearch()">
                         <div class="sr-icon">${iconContent}</div>
                         <div class="sr-body">
                             <div class="sr-title">${escH(item.title)}</div>
